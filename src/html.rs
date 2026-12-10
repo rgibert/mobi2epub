@@ -308,7 +308,7 @@ impl<'a> Conv<'a> {
                     let v = v.trim();
                     if let Some(frag) = v.strip_prefix('#') {
                         a.push_str(&format!("{PH}I{}{PH}", sanitize_id(frag)));
-                    } else if !v.is_empty() && !v.to_ascii_lowercase().starts_with("javascript:") {
+                    } else if !v.is_empty() && safe_href(v) {
                         push_attr(&mut a, "href", v);
                     }
                 }
@@ -607,6 +607,19 @@ fn sanitize_id(v: &str) -> String {
     }
 }
 
+/// Whether a link target from the (untrusted) book may be kept: relative
+/// links and http(s)/mailto URLs only. Browsers ignore tabs, newlines and
+/// other control characters inside a URL scheme (so `java&#9;script:` still
+/// runs script), so those are stripped before the scheme is checked.
+fn safe_href(v: &str) -> bool {
+    let cleaned: String = v.chars().filter(|c| !c.is_control() && !c.is_whitespace()).collect();
+    let lower = cleaned.to_ascii_lowercase();
+    match lower.find([':', '/', '?', '#']) {
+        Some(i) if lower.as_bytes()[i] == b':' => matches!(&lower[..i], "http" | "https" | "mailto"),
+        _ => true,
+    }
+}
+
 fn push_attr(out: &mut String, k: &str, v: &str) {
     out.push(' ');
     out.push_str(k);
@@ -848,4 +861,19 @@ fn decode_entities(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_href;
+
+    #[test]
+    fn href_scheme_allowlist() {
+        for ok in ["chapter2.html", "../a.html#x", "http://example.com", "HTTPS://e.com/a:b", "mailto:a@b.c", "a/b:c"] {
+            assert!(safe_href(ok), "{ok} should be allowed");
+        }
+        for bad in ["javascript:alert(1)", " JavaScript:x", "java\tscript:x", "java\nscript:x", "vbscript:x", "data:text/html,x", "file:///etc/passwd"] {
+            assert!(!safe_href(bad), "{bad:?} should be rejected");
+        }
+    }
 }
