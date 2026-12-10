@@ -83,9 +83,6 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
         shell: bash
-        env:
-          # Baked into release binaries; empty (reporting off) if the secret isn't set.
-          MOBI2EPUB_SENTRY_DSN: ${{ github.event_name == 'release' && secrets.SENTRY_DSN || '' }}
         run: cargo build --release $CARGO_LOCKED --target ${{ matrix.target }}
       - name: Package
         id: package

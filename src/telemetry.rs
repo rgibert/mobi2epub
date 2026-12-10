@@ -1,11 +1,8 @@
 //! Optional crash/error reporting and performance monitoring via Sentry.
 //!
-//! Enabled only when a DSN is available from `MOBI2EPUB_SENTRY_DSN`: read at
-//! runtime first, falling back to the value baked in at build time (release
-//! builds get this from a CI secret). The variable is namespaced so it doesn't
-//! pick up a `SENTRY_DSN` meant for some other program. Setting
-//! `MOBI2EPUB_NO_TELEMETRY` to any value, or `MOBI2EPUB_SENTRY_DSN` to an
-//! empty string, turns it off.
+//! Controlled entirely by `MOBI2EPUB_SENTRY_DSN` at run time: set to a DSN, it
+//! is on; unset or empty, it is off. The variable is namespaced so it doesn't
+//! pick up a `SENTRY_DSN` meant for some other program.
 //!
 //! What gets sent: panics (with a stack trace), conversion failures for books
 //! the tool couldn't read, and a performance trace per converted book (time
@@ -19,14 +16,9 @@ use sentry::protocol::{SpanStatus, Value};
 use std::borrow::Cow;
 
 pub fn init() -> Option<sentry::ClientInitGuard> {
-    if std::env::var_os("MOBI2EPUB_NO_TELEMETRY").is_some() {
-        return None;
-    }
-    let dsn = match std::env::var("MOBI2EPUB_SENTRY_DSN") {
-        Ok(v) => v,
-        Err(_) => option_env!("MOBI2EPUB_SENTRY_DSN")?.to_string(),
-    };
-    if dsn.trim().is_empty() {
+    let dsn = std::env::var("MOBI2EPUB_SENTRY_DSN").ok()?;
+    let dsn = dsn.trim();
+    if dsn.is_empty() {
         return None;
     }
     // ClientOptions is #[non_exhaustive], so start from the defaults.
@@ -37,7 +29,7 @@ pub fn init() -> Option<sentry::ClientInitGuard> {
     options.server_name = None; // don't report the machine's hostname
     // In sentry 0.49 tracing is off unless a sampling strategy is set.
     let options = options.traces_sample_rate(traces_sample_rate());
-    let guard = sentry::init((dsn.trim(), options));
+    let guard = sentry::init((dsn, options));
     guard.is_enabled().then_some(guard)
 }
 
