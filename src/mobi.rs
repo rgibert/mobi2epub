@@ -187,7 +187,9 @@ pub fn parse(data: Vec<u8>) -> Result<Book> {
         None => None,
     };
 
-    let mut text = Vec::with_capacity(text_length);
+    // `text_length` comes from the file; don't let a crafted header force a
+    // multi-gigabyte up-front allocation. The Vec still grows as needed.
+    let mut text = Vec::with_capacity(text_length.min(data.len().saturating_mul(8)));
     for i in 1..=text_records {
         let Some(&(s, e)) = records.get(i) else { break };
         let mut rec = &data[s..e];
