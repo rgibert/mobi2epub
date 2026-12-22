@@ -881,7 +881,21 @@ fn decode_entities(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_href;
+    use super::*;
+
+    #[test]
+    fn reopens_elements_after_a_page_break() {
+        let out = convert(b"<b>x<mbp:pagebreak/>y</b>", true, &HashMap::new());
+        assert_eq!(out.chapters, ["<b>x</b>", "<b>y</b>"]);
+    }
+
+    #[test]
+    fn deep_nesting_with_many_page_breaks_stays_bounded() {
+        let raw = "<b>".repeat(20_000) + &"x<mbp:pagebreak/>".repeat(20_000);
+        let out = convert(raw.as_bytes(), true, &HashMap::new());
+        assert_eq!(out.chapters.len(), 20_000);
+        assert!(out.chapters.iter().map(String::len).sum::<usize>() < 4 * MAX_REOPENED);
+    }
 
     #[test]
     fn href_scheme_allowlist() {
