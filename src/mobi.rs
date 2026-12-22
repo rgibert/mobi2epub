@@ -324,12 +324,19 @@ pub fn palmdoc_decompress(d: &[u8], out: &mut Vec<u8>) {
     }
 }
 
+/// Most bytes a book may produce while expanding HUFF/CDIC data. Dictionary
+/// entries can refer to each other, so without a limit a few kilobytes of
+/// crafted input would expand to terabytes. Real books need a few megabytes.
+const MAX_HUFF_OUTPUT: usize = 256 << 20;
+
 /// HUFF/CDIC decompressor (used by Amazon's own MOBI tooling).
 struct Huff {
     dict1: Vec<(u32, bool, u64)>,
     mincode: [u64; 33],
     maxcode: [u64; 33],
     dict: Vec<Option<(Vec<u8>, bool)>>,
+    /// Bytes this book may still expand to, dictionary entries included.
+    budget: usize,
 }
 
 impl Huff {
@@ -374,7 +381,7 @@ impl Huff {
                 dict.push(Some((slice.to_vec(), blen & 0x8000 != 0)));
             }
         }
-        Ok(Huff { dict1, mincode, maxcode, dict })
+        Ok(Huff { dict1, mincode, maxcode, dict, budget: MAX_HUFF_OUTPUT })
     }
 
     fn unpack(&mut self, data: &[u8], depth: usize) -> Result<Vec<u8>> {
@@ -430,9 +437,44 @@ impl Huff {
                 .ok_or("recursive HUFF dictionary entry")?;
             let (bytes, literal) = entry;
             let expanded = if literal { bytes } else { self.unpack(&bytes, depth + 1)? };
+            self.budget = self
+                .budget
+                .checked_sub(expanded.len())
+                .ok_or("HUFF data expands to an unreasonable size")?;
             out.extend_from_slice(&expanded);
             self.dict[r] = Some((expanded, true));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A HUFF table of 8-bit codes, where code `c` selects entry `255 - c`.
+    fn huff_with(entries: &[(Vec<u8>, bool)]) -> Huff {
+        Huff {
+            dict1: vec![(8, true, (256 << 24) - 1); 256],
+            mincode: [0; 33],
+            maxcode: [0; 33],
+            dict: entries.iter().cloned().map(Some).collect(),
+            budget: MAX_HUFF_OUTPUT,
+        }
+    }
+
+    #[test]
+    fn expands_nested_huff_entries() {
+        let mut h = huff_with(&[(b"ab".to_vec(), true), (vec![255; 3], false)]);
+        assert_eq!(h.unpack(&[254, 255], 0).unwrap(), b"abababab");
+    }
+
+    #[test]
+    fn rejects_huff_entries_that_expand_exponentially() {
+        let mut entries = vec![(vec![b'A'; 64], true)];
+        for level in 0..8u8 {
+            entries.push((vec![255 - level; 40], false));
+        }
+        assert!(huff_with(&entries).unpack(&[255 - 8], 0).is_err());
     }
 }
