@@ -8,6 +8,11 @@
 use crate::mobi::cp1252;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// Most bytes of markup spent reopening elements after page breaks. Every
+/// break repeats all open tags, so a crafted book with deep nesting and many
+/// breaks would otherwise need memory quadratic in its size.
+const MAX_REOPENED: usize = 16 << 20;
+
 const ANCHOR_TAG: &str = "mobi2epub-anchor";
 /// Delimiter for link placeholders; stripped from text so it can't collide.
 const PH: char = '\u{1}';
@@ -136,6 +141,8 @@ struct Conv<'a> {
     skip: Option<(String, usize)>,
     ids: HashSet<String>,
     auto_id: usize,
+    /// Bytes of reopened markup still allowed; see [`MAX_REOPENED`].
+    reopen_budget: usize,
 }
 
 const VOID: &[&str] = &["br", "hr", "img", "col", "wbr"];
@@ -172,6 +179,7 @@ impl<'a> Conv<'a> {
             skip: None,
             ids: HashSet::new(),
             auto_id: 0,
+            reopen_budget: MAX_REOPENED,
         }
     }
 
@@ -452,6 +460,14 @@ impl<'a> Conv<'a> {
     }
 
     fn page_break(&mut self) {
+        // Past the limit, elements end at the break: only styling is lost.
+        let cost = self.stack.iter().map(|o| o.out.len() + o.reopen_attrs.len() + 2).sum();
+        let Some(left) = self.reopen_budget.checked_sub(cost) else {
+            self.close_to(0);
+            self.finish_chapter();
+            return;
+        };
+        self.reopen_budget = left;
         let reopen: Vec<(String, &'static str, String)> = self
             .stack
             .iter()
@@ -865,7 +881,21 @@ fn decode_entities(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_href;
+    use super::*;
+
+    #[test]
+    fn reopens_elements_after_a_page_break() {
+        let out = convert(b"<b>x<mbp:pagebreak/>y</b>", true, &HashMap::new());
+        assert_eq!(out.chapters, ["<b>x</b>", "<b>y</b>"]);
+    }
+
+    #[test]
+    fn deep_nesting_with_many_page_breaks_stays_bounded() {
+        let raw = "<b>".repeat(20_000) + &"x<mbp:pagebreak/>".repeat(20_000);
+        let out = convert(raw.as_bytes(), true, &HashMap::new());
+        assert_eq!(out.chapters.len(), 20_000);
+        assert!(out.chapters.iter().map(String::len).sum::<usize>() < 4 * MAX_REOPENED);
+    }
 
     #[test]
     fn href_scheme_allowlist() {
